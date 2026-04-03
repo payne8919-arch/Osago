@@ -1,0 +1,987 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>ОсагоМСК — быстрое оформление ОСАГО</title>
+  <meta name="description" content="Оформите ОСАГО выгодно в Москве и МО. Заполните форму за 3 минуты."/>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <style>body{margin:0}</style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel" data-presets="react">
+// Make hooks available without import
+const { useState, useEffect, useRef } = React;
+
+// Persistent storage shim (uses localStorage as fallback when window.storage unavailable)
+if (!window.storage) {
+  window.storage = {
+    get: async (key) => {
+      try { const v = localStorage.getItem(key); return v ? {value: v} : null; } catch { return null; }
+    },
+    set: async (key, value) => {
+      try { localStorage.setItem(key, value); return {value}; } catch { return null; }
+    }
+  };
+}
+
+
+// ─── CONFIG ───────────────────────────────────────────────────────────────────
+// Сюда вставьте вашу агентскую ссылку со Сравни.ру
+const DEFAULT_AGENT_LINK = "https://www.sravni.ru/osago/";
+const ADMIN_PASSWORD = "osago2025";
+
+// ─── STORAGE ──────────────────────────────────────────────────────────────────
+async function saveLeads(leads) {
+  try { await window.storage.set("osago_leads", JSON.stringify(leads)); } catch {}
+}
+async function loadLeads() {
+  try {
+    const r = await window.storage.get("osago_leads");
+    return r ? JSON.parse(r.value) : [];
+  } catch { return []; }
+}
+async function saveAgentLink(link) {
+  try { await window.storage.set("agent_link", link); } catch {}
+}
+async function loadAgentLink() {
+  try {
+    const r = await window.storage.get("agent_link");
+    return r ? r.value : DEFAULT_AGENT_LINK;
+  } catch { return DEFAULT_AGENT_LINK; }
+}
+
+// ─── DATA ─────────────────────────────────────────────────────────────────────
+const PRIORITY_MAKES = ["Lada (ВАЗ)", "УАЗ", "ГАЗ"];
+const OTHER_MAKES = [
+  "Audi","BAIC","BMW","BYD","Changan","Chery","Chevrolet","Citroën",
+  "Datsun","Dongfeng","EXEED","FAW","Ford","Geely","Great Wall","Haval",
+  "Honda","Hongqi","Hyundai","Infiniti","JAC","Jeep","Kia","Land Rover",
+  "Lexus","Lifan","LIXIANG","Mazda","Mercedes-Benz","Mitsubishi","Nissan",
+  "Omoda","Opel","Peugeot","Porsche","Renault","Skoda","Subaru","Suzuki",
+  "Tank","Toyota","Volkswagen","Volvo","Zeekr","Другое"
+].sort((a, b) => a.localeCompare(b, "ru"));
+const MAKES = [...PRIORITY_MAKES, ...OTHER_MAKES];
+
+const YEARS = Array.from({ length: 35 }, (_, i) => 2025 - i);
+const INSURERS = [
+  "Нет полиса", "РОСГОССТРАХ", "СОГАЗ", "ВСК", "Ингосстрах",
+  "Альфастрахование", "Ренессанс", "РЕСО-Гарантия", "Тинькофф",
+  "Зетта", "Абсолют", "Союз", "Другая"
+];
+const KBM_LIST = [
+  "Не знаю", "0.5 (скидка 50%)", "0.55", "0.6", "0.65", "0.7",
+  "0.75", "0.8", "0.85", "0.9", "0.95", "1.0 (нет скидки)",
+  "1.4", "1.55", "1.7", "1.85", "2.45"
+];
+
+// ─── INPUT HELPERS ─────────────────────────────────────────────────────────────
+// Latin → Cyrillic map for plate/VIN zones
+const LAT_CYR = { A:"А",B:"В",E:"Е",K:"К",M:"М",H:"Н",O:"О",P:"Р",C:"С",T:"Т",Y:"У",X:"Х" };
+const CYR_PLATE = "АВЕКМНОРСТУХ";
+
+function toUpper(s) { return s.toUpperCase(); }
+function latToCyr(s) { return s.split("").map(c => LAT_CYR[c] || c).join(""); }
+
+// Uncontrolled input that applies a transform function on every keystroke
+// without ever replacing the whole value (so cursor never jumps)
+function SmartInput({ transform, maxLen, placeholder, style, className, defaultValue, onValueChange, ...rest }) {
+  const ref = useRef(null);
+
+  // Sync on mount only
+  useEffect(() => {
+    if (ref.current && defaultValue !== undefined) {
+      ref.current.value = defaultValue ?? "";
+    }
+  }, []); // eslint-disable-line
+
+  function handleInput(e) {
+    const el = e.target;
+    const pos = el.selectionStart;
+    const raw = el.value;
+    const cleaned = transform ? transform(raw) : raw;
+    const capped = maxLen ? cleaned.slice(0, maxLen) : cleaned;
+    if (capped !== raw) {
+      const diff = raw.length - capped.length;
+      el.value = capped;
+      const newPos = Math.max(0, pos - diff);
+      el.setSelectionRange(newPos, newPos);
+    }
+    if (onValueChange) onValueChange(capped);
+  }
+
+  return (
+    <input
+      ref={ref}
+      className={className || "fi"}
+      placeholder={placeholder}
+      defaultValue={defaultValue ?? ""}
+      onInput={handleInput}
+      autoComplete="off"
+      autoCorrect="off"
+      spellCheck={false}
+      style={style}
+      {...rest}
+    />
+  );
+}
+
+function plateTransform(raw) {
+  return latToCyr(toUpper(raw)).replace(/[^АВЕКМНОРСТУХ0-9]/g, "");
+}
+function vinTransform(raw) {
+  // VIN: latin only, no I O Q
+  return toUpper(raw).replace(/[^A-HJ-NPR-Z0-9]/g, "");
+}
+
+function formatPhone(raw) {
+  let d = raw.replace(/\D/g, "");
+  if (d.startsWith("8")) d = "7" + d.slice(1);
+  if (d.startsWith("7")) d = d.slice(1);
+  d = d.slice(0, 10);
+  let r = "+7";
+  if (d.length > 0) r += " (" + d.slice(0, 3);
+  if (d.length >= 3) r += ")";
+  if (d.length > 3) r += " " + d.slice(3, 6);
+  if (d.length > 6) r += "-" + d.slice(6, 8);
+  if (d.length > 8) r += "-" + d.slice(8, 10);
+  return r;
+}
+
+function formatDate(ts) {
+  return new Date(ts).toLocaleString("ru-RU", {
+    day: "2-digit", month: "2-digit", year: "numeric",
+    hour: "2-digit", minute: "2-digit"
+  });
+}
+
+// ─── STYLES ───────────────────────────────────────────────────────────────────
+const css = `
+@import url('https://fonts.googleapis.com/css2?family=Unbounded:wght@400;600;700&family=Manrope:wght@400;500;600;700&display=swap');
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{background:#07101e;color:#e2e8f0;font-family:'Manrope',sans-serif;-webkit-font-smoothing:antialiased}
+input,select,button,textarea{font-family:inherit}
+button{cursor:pointer}
+:root{
+  --bg:#07101e;--card:#0c1829;--card2:#111f35;--border:rgba(255,255,255,0.07);
+  --blue:#1a6de8;--blue2:#3b82f6;--accent:#f59e0b;--green:#10b981;--red:#ef4444;
+  --muted:#64748b;
+}
+
+.nav{display:flex;align-items:center;justify-content:space-between;padding:16px 32px;border-bottom:1px solid var(--border);background:rgba(7,16,30,.96);backdrop-filter:blur(12px);position:sticky;top:0;z-index:50}
+.logo{font-family:'Unbounded',sans-serif;font-size:16px;font-weight:700;color:#fff;display:flex;align-items:center;gap:10px}
+.logo-i{width:32px;height:32px;background:linear-gradient(135deg,#1a6de8,#3b82f6);border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:16px}
+.badge{font-size:10px;font-weight:700;padding:3px 9px;border-radius:20px;letter-spacing:.5px;background:rgba(26,109,232,.15);border:1px solid rgba(26,109,232,.3);color:#93c5fd}
+.btn-ghost{font-size:12px;font-weight:600;padding:7px 14px;border-radius:9px;border:1px solid var(--border);background:transparent;color:var(--muted);transition:all .2s}
+.btn-ghost:hover{color:#fff;border-color:rgba(255,255,255,.2)}
+
+.hero{min-height:calc(100vh - 57px);background:radial-gradient(ellipse 100% 80% at 50% -10%,rgba(26,109,232,.28) 0%,transparent 65%);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:60px 20px}
+.hero-tag{font-size:10px;font-weight:700;letter-spacing:3px;text-transform:uppercase;color:var(--accent);margin-bottom:18px}
+.hero-h1{font-family:'Unbounded',sans-serif;font-size:clamp(26px,5vw,50px);font-weight:700;line-height:1.15;color:#fff;max-width:660px;margin-bottom:16px}
+.hero-h1 em{color:var(--blue2);font-style:normal}
+.hero-p{font-size:16px;color:#94a3b8;max-width:480px;line-height:1.75;margin-bottom:36px}
+.btn-cta{background:var(--blue);color:#fff;border:none;border-radius:13px;font-family:'Unbounded',sans-serif;font-size:14px;font-weight:600;padding:16px 44px;box-shadow:0 0 50px rgba(26,109,232,.4);transition:all .25s}
+.btn-cta:hover{background:var(--blue2);transform:translateY(-2px);box-shadow:0 0 70px rgba(26,109,232,.5)}
+.trust{display:flex;gap:24px;margin-top:40px;flex-wrap:wrap;justify-content:center}
+.ti{display:flex;align-items:center;gap:7px;font-size:13px;color:#64748b}
+.ti .ok{color:var(--green)}
+
+.fp{min-height:100vh;background:radial-gradient(ellipse 70% 50% at 50% 0,rgba(26,109,232,.15),transparent 55%),var(--bg);padding:32px 20px 80px}
+.fw{max-width:700px;margin:0 auto}
+.fhd{margin-bottom:26px}
+.fhd h1{font-family:'Unbounded',sans-serif;font-size:22px;font-weight:700;color:#fff;margin-bottom:7px}
+.fhd p{color:var(--muted);font-size:14px}
+.sbar{display:flex;gap:6px;margin-bottom:28px}
+.sd{flex:1;height:4px;border-radius:4px;background:var(--card2);transition:background .3s}
+.sd.act{background:var(--blue)}.sd.dn{background:var(--green)}
+.fc{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:26px}
+.fsec{font-family:'Unbounded',sans-serif;font-size:10px;font-weight:700;color:var(--blue2);letter-spacing:1.5px;text-transform:uppercase;margin-bottom:20px;display:flex;align-items:center;gap:10px}
+.fsec::after{content:'';flex:1;height:1px;background:var(--border)}
+.fg{display:flex;flex-direction:column;gap:5px}
+.fg.s2{grid-column:span 2}
+@media(max-width:540px){.fg.s2{grid-column:span 1}}
+label{font-size:10px;font-weight:700;color:#64748b;letter-spacing:.5px;text-transform:uppercase}
+.fi,.fs{background:rgba(255,255,255,.04);border:1px solid var(--border);border-radius:9px;padding:10px 13px;color:#fff;font-size:15px;transition:all .2s;outline:none;width:100%}
+.fi:focus,.fs:focus{border-color:var(--blue);background:rgba(26,109,232,.08)}
+.fi::placeholder{color:#1e3a5f}
+.fi.ok{border-color:rgba(16,185,129,.5)!important}
+.fs option{background:#0f2040}
+.ht{font-size:11px;color:var(--muted);margin-top:3px}
+.ht.g{color:#34d399}
+.fgrid{display:grid;grid-template-columns:1fr 1fr;gap:13px}
+.fgrid.g1{grid-template-columns:1fr}
+@media(max-width:540px){.fgrid{grid-template-columns:1fr}}
+.fnav{display:flex;gap:9px;margin-top:20px}
+.btn-n{flex:1;background:var(--blue);color:#fff;border:none;border-radius:11px;font-family:'Unbounded',sans-serif;font-size:12px;font-weight:700;padding:14px;transition:all .2s}
+.btn-n:hover:not(:disabled){background:var(--blue2)}
+.btn-n:disabled{opacity:.38;cursor:not-allowed}
+.btn-b{background:var(--card2);color:var(--muted);border:1px solid var(--border);border-radius:11px;font-family:'Unbounded',sans-serif;font-size:12px;padding:14px 16px;transition:all .2s}
+.btn-b:hover{color:#fff}
+.warn{padding:14px;background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.2);border-radius:11px;color:#fcd34d;font-size:13px;line-height:1.6}
+.info-box{padding:14px 16px;background:rgba(26,109,232,.08);border:1px solid rgba(26,109,232,.2);border-radius:11px;font-size:13px;color:#93c5fd;line-height:1.65}
+.consent{margin-top:16px;padding:13px 15px;background:rgba(26,109,232,.08);border:1px solid rgba(26,109,232,.2);border-radius:11px;font-size:12px;color:#93c5fd;line-height:1.6}
+
+.check-row{display:flex;align-items:center;gap:10px;padding:12px 14px;background:rgba(16,185,129,.07);border:1px solid rgba(16,185,129,.2);border-radius:10px;cursor:pointer;user-select:none;margin-bottom:16px}
+.check-row input[type=checkbox]{width:16px;height:16px;accent-color:var(--green);cursor:pointer}
+.check-row span{font-size:14px;color:#6ee7b7;font-weight:600}
+
+.contact-btns{display:flex;gap:8px;flex-wrap:wrap}
+.cbt{padding:8px 14px;border-radius:9px;font-size:13px;font-weight:600;border:1px solid var(--border);background:rgba(255,255,255,.03);color:var(--muted);transition:all .2s;cursor:pointer}
+.cbt.sel{border-color:var(--blue);background:rgba(26,109,232,.2);color:#93c5fd}
+
+.succ{background:var(--card);border:1px solid rgba(16,185,129,.3);border-radius:16px;padding:56px 28px;text-align:center}
+.succ-i{font-size:52px;margin-bottom:16px}
+.succ h2{font-family:'Unbounded',sans-serif;font-size:20px;color:#fff;margin-bottom:10px}
+.succ p{color:var(--muted);font-size:15px;line-height:1.65;max-width:400px;margin:0 auto}
+
+.adm{min-height:100vh;background:var(--bg)}
+.atop{display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid var(--border);background:var(--card);flex-wrap:wrap;gap:10px}
+.atitle{font-family:'Unbounded',sans-serif;font-size:14px;font-weight:700;color:#fff}
+.ab2{padding:24px;max-width:1300px;margin:0 auto}
+.strow{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-bottom:24px}
+.stc{background:var(--card);border:1px solid var(--border);border-radius:13px;padding:16px 20px}
+.stl{font-size:10px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px}
+.stv{font-family:'Unbounded',sans-serif;font-size:24px;font-weight:700;color:#fff}
+.stv.bl{color:var(--blue2)}.stv.gr{color:var(--green)}.stv.am{color:var(--accent)}
+.twrap{background:var(--card);border:1px solid var(--border);border-radius:13px;overflow:hidden}
+.thead3{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--border);flex-wrap:wrap;gap:10px}
+.thead3 h3{font-family:'Unbounded',sans-serif;font-size:12px;font-weight:700;color:#fff}
+.frow{display:flex;gap:7px;flex-wrap:wrap}
+.fb{font-size:10px;font-weight:700;padding:5px 11px;border-radius:7px;border:1px solid var(--border);background:transparent;color:var(--muted);transition:all .2s}
+.fb:hover{color:#fff}.fb.on{background:var(--blue);border-color:var(--blue);color:#fff}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:1px;padding:10px 16px;border-bottom:1px solid var(--border)}
+td{padding:12px 16px;border-bottom:1px solid rgba(255,255,255,.04);font-size:13px;color:#cbd5e1}
+tr:last-child td{border-bottom:none}
+tr:hover td{background:rgba(255,255,255,.02)}
+.sbg{display:inline-block;padding:3px 8px;border-radius:6px;font-size:9px;font-weight:800;letter-spacing:.5px;text-transform:uppercase}
+.sn{background:rgba(26,109,232,.2);color:#93c5fd}
+.sp{background:rgba(245,158,11,.2);color:#fcd34d}
+.sd2{background:rgba(16,185,129,.2);color:#6ee7b7}
+.actb{display:flex;gap:5px;flex-wrap:wrap}
+.ab{font-size:10px;font-weight:800;padding:4px 9px;border-radius:6px;border:none;transition:all .2s;cursor:pointer}
+.abp{background:rgba(245,158,11,.15);color:#fcd34d}.abp:hover{background:rgba(245,158,11,.3)}
+.abd{background:rgba(16,185,129,.15);color:#6ee7b7}.abd:hover{background:rgba(16,185,129,.3)}
+.abs{background:rgba(26,109,232,.15);color:#93c5fd}.abs:hover{background:rgba(26,109,232,.3)}
+.abx{background:rgba(239,68,68,.12);color:#fca5a5}.abx:hover{background:rgba(239,68,68,.25)}
+.emp{padding:48px;text-align:center;color:#1e3a5f;font-size:14px}
+.emp div{font-size:34px;margin-bottom:10px}
+
+.mov{position:fixed;inset:0;background:rgba(0,0,0,.8);backdrop-filter:blur(5px);display:flex;align-items:center;justify-content:center;z-index:100;padding:16px}
+.mbox{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:26px;max-width:640px;width:100%;max-height:90vh;overflow-y:auto}
+.mbox h3{font-family:'Unbounded',sans-serif;font-size:15px;color:#fff;margin-bottom:20px;display:flex;justify-content:space-between;align-items:center}
+.mc{background:none;border:none;color:var(--muted);font-size:20px;cursor:pointer}.mc:hover{color:#fff}
+.dg{display:grid;grid-template-columns:1fr 1fr;gap:13px}
+.dl{font-size:10px;color:var(--muted);font-weight:700;text-transform:uppercase;margin-bottom:3px}
+.dv{font-size:14px;color:#e2e8f0;font-weight:500}
+
+.lw{min-height:100vh;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse 60% 50% at 50% 40%,rgba(26,109,232,.15),transparent 65%),var(--bg)}
+.lc{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:40px 32px;width:100%;max-width:340px;text-align:center}
+.lc h2{font-family:'Unbounded',sans-serif;font-size:17px;color:#fff;margin-bottom:7px}
+.lc p{color:var(--muted);font-size:13px;margin-bottom:24px}
+.lerr{color:#f87171;font-size:12px;margin-top:9px}
+
+.settings-box{background:var(--card2);border:1px solid var(--border);border-radius:12px;padding:18px;margin-bottom:20px}
+.settings-box h4{font-family:'Unbounded',sans-serif;font-size:11px;color:#fff;margin-bottom:12px;font-weight:700}
+.link-row{display:flex;gap:8px;align-items:center}
+.link-row .fi{flex:1;font-family:monospace;font-size:13px}
+.btn-save{background:var(--blue);color:#fff;border:none;border-radius:8px;font-size:12px;font-weight:700;padding:10px 16px;white-space:nowrap}
+
+@media(max-width:600px){
+  .nav{padding:12px 14px}
+  .ab2,.fp{padding:14px 10px 60px}
+  .fc{padding:18px}
+  td,th{padding:9px 10px}
+  .dg{grid-template-columns:1fr}
+}
+`;
+
+// ─── APP ──────────────────────────────────────────────────────────────────────
+function App() {
+  const [view, setView] = useState("landing");
+  const [leads, setLeads] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedLead, setSelectedLead] = useState(null);
+  const [filter, setFilter] = useState("all");
+  const [adminAuthed, setAdminAuthed] = useState(false);
+  const [agentLink, setAgentLink] = useState(DEFAULT_AGENT_LINK);
+
+  useEffect(() => {
+    loadLeads().then(l => { setLeads(l); setLoading(false); });
+    loadAgentLink().then(l => setAgentLink(l));
+  }, []);
+
+  async function addLead(data) {
+    const lead = { ...data, id: Date.now(), status: "new", createdAt: Date.now() };
+    const u = [lead, ...leads];
+    setLeads(u); await saveLeads(u);
+  }
+  async function updateStatus(id, status) {
+    const u = leads.map(l => l.id === id ? { ...l, status } : l);
+    setLeads(u); await saveLeads(u);
+  }
+  async function deleteLead(id) {
+    if (!window.confirm("Удалить заявку?")) return;
+    const u = leads.filter(l => l.id !== id);
+    setLeads(u); await saveLeads(u);
+  }
+  async function handleSaveLink(link) {
+    setAgentLink(link);
+    await saveAgentLink(link);
+  }
+
+  if (view === "landing") return <Landing onStart={() => setView("form")} onAdmin={() => setView(adminAuthed ? "admin" : "login")} />;
+  if (view === "form") return <FormPage onBack={() => setView("landing")} onSubmit={async d => { await addLead(d); setView("done"); }} />;
+  if (view === "done") return <SuccessPage onHome={() => setView("landing")} />;
+  if (view === "login") return <Login onAuth={() => { setAdminAuthed(true); setView("admin"); }} />;
+  if (view === "admin") return (
+    <Admin
+      leads={leads} loading={loading} filter={filter} setFilter={setFilter}
+      selectedLead={selectedLead} setSelectedLead={setSelectedLead}
+      onStatus={updateStatus} onDelete={deleteLead}
+      onBack={() => setView("landing")}
+      agentLink={agentLink} onSaveLink={handleSaveLink}
+    />
+  );
+  return null;
+}
+
+// ─── LANDING ──────────────────────────────────────────────────────────────────
+function Landing({ onStart, onAdmin }) {
+  return (<><style>{css}</style>
+    <div style={{ background: "var(--bg)" }}>
+      <nav className="nav">
+        <div className="logo"><div className="logo-i">🛡️</div>ОсагоМСК</div>
+        <div style={{ display: "flex", gap: 9, alignItems: "center" }}>
+          <span className="badge">МСК и МО</span>
+          <button className="btn-ghost" onClick={onAdmin}>Мои заявки →</button>
+        </div>
+      </nav>
+      <div className="hero">
+        <div className="hero-tag">🚗 &nbsp;ОСАГО — быстро, выгодно, онлайн</div>
+        <h1 className="hero-h1">Оформим <em>ОСАГО</em> за вас<br />— без очередей</h1>
+        <p className="hero-p">Заполните форму за 3 минуты. Подберём лучшую цену среди 30+ страховщиков и свяжемся удобным способом.</p>
+        <button className="btn-cta" onClick={onStart}>Рассчитать стоимость →</button>
+        <div className="trust">
+          <div className="ti"><span className="ok">✓</span>Бесплатно</div>
+          <div className="ti"><span className="ok">✓</span>WhatsApp, Telegram, Телефон</div>
+          <div className="ti"><span className="ok">✓</span>Москва и МО</div>
+          <div className="ti"><span className="ok">✓</span>30+ страховщиков</div>
+          <div className="ti"><span className="ok">✓</span>Электронный полис</div>
+        </div>
+      </div>
+    </div>
+  </>);
+}
+
+// ─── SUCCESS ──────────────────────────────────────────────────────────────────
+function SuccessPage({ onHome }) {
+  return (<><style>{css}</style>
+    <div className="fp">
+      <div className="fw">
+        <div className="succ">
+          <div className="succ-i">✅</div>
+          <h2>Заявка принята!</h2>
+          <p>Агент свяжется с вами удобным способом и поможет оформить выгодный полис.</p>
+          <button className="btn-n" style={{ maxWidth: 240, margin: "26px auto 0", display: "block" }} onClick={onHome}>На главную</button>
+        </div>
+      </div>
+    </div>
+  </>);
+}
+
+// ─── FORM ─────────────────────────────────────────────────────────────────────
+const STEPS = ["Автомобиль", "Контакты", "Водители", "Полис"];
+
+function FormPage({ onBack, onSubmit }) {
+  const [step, setStep] = useState(0);
+  const [data, setData] = useState({
+    // car
+    make: "", model: "", year: "", power: "", vin: "", plate: "", category: "B",
+    // owner/contact
+    ownerName: "", ownerBirth: "", phone: "", email: "", contactMethod: "whatsapp", messenger: "",
+    // drivers
+    driversCount: "1", d1sameAsOwner: false,
+    d1name: "", d1birth: "", d1licDate: "", d1lic: "",
+    d2name: "", d2birth: "", d2licDate: "", d2lic: "",
+    // insurance
+    prevInsurer: "", prevPolicy: "", prevPolicyEnd: "", kbm: "", startDate: "", comment: ""
+  });
+  function set(k, v) { setData(d => ({ ...d, [k]: v })); }
+
+  return (<><style>{css}</style>
+    <div className="fp">
+      <div className="fw">
+        <button className="btn-ghost" style={{ marginBottom: 22 }} onClick={onBack}>← Назад</button>
+        <div className="fhd">
+          <h1>Заявка на ОСАГО</h1>
+          <p>Шаг {step + 1} из {STEPS.length} — {STEPS[step]}</p>
+        </div>
+        <div className="sbar">
+          {STEPS.map((_, i) => <div key={i} className={`sd${i < step ? " dn" : i === step ? " act" : ""}`} />)}
+        </div>
+        {step === 0 && <StepCar data={data} set={set} onNext={() => setStep(1)} />}
+        {step === 1 && <StepContact data={data} set={set} onNext={() => setStep(2)} onBack={() => setStep(0)} />}
+        {step === 2 && <StepDrivers data={data} set={set} onNext={() => setStep(3)} onBack={() => setStep(1)} />}
+        {step === 3 && <StepPolicy data={data} set={set} onNext={async () => await onSubmit(data)} onBack={() => setStep(2)} />}
+      </div>
+    </div>
+  </>);
+}
+
+// Field wrappers
+function F({ label, hint, ok, children }) {
+  return <div className="fg">
+    <label>{label}</label>
+    {children}
+    {hint && <div className={`ht${ok ? " g" : ""}`}>{hint}</div>}
+  </div>;
+}
+function F2({ label, hint, ok, children }) {
+  return <div className="fg s2">
+    <label>{label}</label>
+    {children}
+    {hint && <div className={`ht${ok ? " g" : ""}`}>{hint}</div>}
+  </div>;
+}
+
+// ─── STEP 1: CAR ──────────────────────────────────────────────────────────────
+function StepCar({ data, set, onNext }) {
+  const powerVal = parseInt(data.power);
+  const powerOk = !isNaN(powerVal) && powerVal > 0 && powerVal <= 2000;
+  const vinOk = data.vin.length === 17;
+  const valid = data.make && data.model && data.year && powerOk;
+
+  return <div className="fc">
+    <div className="fsec">Данные автомобиля</div>
+    <div className="fgrid">
+      <F label="Марка *">
+        <select className="fs" value={data.make} onChange={e => set("make", e.target.value)}>
+          <option value="">— Выберите марку —</option>
+          {MAKES.map(m => <option key={m}>{m}</option>)}
+        </select>
+      </F>
+      <F label="Модель *">
+        <input className="fi" placeholder="Camry, Rio, Solaris…" value={data.model}
+          onChange={e => set("model", e.target.value)} />
+      </F>
+      <F label="Год выпуска *">
+        <select className="fs" value={data.year} onChange={e => set("year", e.target.value)}>
+          <option value="">— Год —</option>
+          {YEARS.map(y => <option key={y}>{y}</option>)}
+        </select>
+      </F>
+      <F label="Мощность, л.с. *"
+        hint={data.power ? (powerOk ? "✓ Точная цифра из ПТС/СТС" : "Введите число, например 150") : "Точная цифра из ПТС / СТС"}
+        ok={powerOk}>
+        <input className={`fi${data.power && powerOk ? " ok" : ""}`}
+          placeholder="Например: 150"
+          value={data.power}
+          onChange={e => set("power", e.target.value.replace(/[^0-9]/g, ""))}
+          inputMode="numeric" maxLength={4} />
+      </F>
+
+      {/* ГРЗ — uncontrolled */}
+      <F label="Гос. номер" hint="Без пробелов: А777АК77 или Р333НА136">
+        <SmartInput
+          transform={plateTransform}
+          maxLen={9}
+          placeholder="А777АК77"
+          defaultValue={data.plate}
+          onValueChange={v => set("plate", v)}
+          style={{ fontFamily: "monospace", letterSpacing: "3px", fontSize: 17, textTransform: "uppercase" }}
+          autoCapitalize="characters"
+        />
+      </F>
+
+      {/* VIN — uncontrolled */}
+      <F label="VIN-номер"
+        hint={data.vin ? (vinOk ? "✓ VIN корректен (17 символов)" : `Введено ${data.vin.length}/17`) : "17 символов из ПТС"}
+        ok={vinOk}>
+        <SmartInput
+          transform={vinTransform}
+          maxLen={17}
+          placeholder="XWR123456A0000001"
+          defaultValue={data.vin}
+          onValueChange={v => set("vin", v)}
+          className={`fi${data.vin && vinOk ? " ok" : ""}`}
+          style={{ fontFamily: "monospace", letterSpacing: "1px" }}
+          autoCapitalize="characters"
+        />
+      </F>
+
+      <F label="Категория ТС">
+        <select className="fs" value={data.category} onChange={e => set("category", e.target.value)}>
+          <option value="B">B — легковой</option>
+          <option value="C">C — грузовой</option>
+          <option value="D">D — автобус</option>
+          <option value="A">A — мотоцикл</option>
+          <option value="BE">BE — легковой с прицепом</option>
+        </select>
+      </F>
+    </div>
+    <div className="fnav" style={{ marginTop: 20 }}>
+      <button className="btn-n" onClick={onNext} disabled={!valid}>Далее: Контакты →</button>
+    </div>
+  </div>;
+}
+
+// ─── STEP 2: CONTACT ──────────────────────────────────────────────────────────
+function StepContact({ data, set, onNext, onBack }) {
+  const phoneDigits = data.phone.replace(/\D/g, "");
+  const phoneOk = phoneDigits.length === 11;
+
+  const contactOpts = [
+    { val: "whatsapp", label: "💬 WhatsApp" },
+    { val: "telegram", label: "✈️ Telegram" },
+    { val: "phone",    label: "📞 Телефон" },
+    { val: "email",    label: "📧 Email" },
+  ];
+
+  const needPhone = data.contactMethod === "phone" || data.contactMethod === "whatsapp";
+  const needMessenger = data.contactMethod === "telegram";
+  const needEmail = data.contactMethod === "email";
+
+  const valid = data.ownerName && data.ownerBirth &&
+    (needPhone ? phoneOk : needMessenger ? data.messenger : needEmail ? data.email : false);
+
+  return <div className="fc">
+    <div className="fsec">Ваши данные</div>
+    <div className="info-box" style={{ marginBottom: 18 }}>
+      ℹ️ <b>Паспорт не нужен</b> — только имя, дата рождения и контакт. Паспортные данные при необходимости запросит страховщик уже при оформлении.
+    </div>
+    <div className="fgrid">
+      <F2 label="ФИО полностью *" hint="Как в паспорте">
+        <input className="fi" placeholder="Иванов Иван Иванович" value={data.ownerName}
+          onChange={e => set("ownerName", e.target.value)} />
+      </F2>
+      <F label="Дата рождения *">
+        <input type="date" className="fi" value={data.ownerBirth}
+          max="2006-12-31" min="1924-01-01"
+          onChange={e => set("ownerBirth", e.target.value)} />
+      </F>
+      <F2 label="Способ связи *">
+        <div className="contact-btns">
+          {contactOpts.map(o => (
+            <button key={o.val} type="button"
+              className={`cbt${data.contactMethod === o.val ? " sel" : ""}`}
+              onClick={() => set("contactMethod", o.val)}>
+              {o.label}
+            </button>
+          ))}
+        </div>
+      </F2>
+      {needPhone && (
+        <F label={data.contactMethod === "whatsapp" ? "Номер WhatsApp *" : "Телефон *"}
+          hint={data.phone && !phoneOk ? "Введите полный номер" : phoneOk ? "✓" : ""}
+          ok={phoneOk}>
+          <input className={`fi${data.phone && !phoneOk ? "" : phoneOk ? " ok" : ""}`}
+            placeholder="+7 (___) ___-__-__"
+            value={data.phone}
+            onChange={e => set("phone", formatPhone(e.target.value))}
+            type="tel" maxLength={18} />
+        </F>
+      )}
+      {needMessenger && (
+        <F label="Telegram *" hint="Ваш @username">
+          <input className="fi" placeholder="@username"
+            value={data.messenger} onChange={e => set("messenger", e.target.value)} />
+        </F>
+      )}
+      {needEmail && (
+        <F label="Email *">
+          <input type="email" className="fi" placeholder="example@mail.ru"
+            value={data.email} onChange={e => set("email", e.target.value)} />
+        </F>
+      )}
+      {/* Optional email for non-email contacts */}
+      {!needEmail && (
+        <F label="Email (необязательно)">
+          <input type="email" className="fi" placeholder="example@mail.ru"
+            value={data.email} onChange={e => set("email", e.target.value)} />
+        </F>
+      )}
+    </div>
+    <div className="fnav">
+      <button className="btn-b" onClick={onBack}>←</button>
+      <button className="btn-n" onClick={onNext} disabled={!valid}>Далее: Водители →</button>
+    </div>
+  </div>;
+}
+
+// ─── STEP 3: DRIVERS ──────────────────────────────────────────────────────────
+function StepDrivers({ data, set, onNext, onBack }) {
+  function licTransform(raw) {
+    // 2 digits + 2 cyrillic + up to 6 digits, no spaces stored
+    let v = raw.toUpperCase();
+    const lat = { A: "А", B: "В", C: "С", E: "Е", H: "Н", K: "К", M: "М", O: "О", P: "Р", T: "Т", Y: "У", X: "Х" };
+    v = v.split("").map(c => lat[c] || c).join("");
+    return v.replace(/[^0-9А-Я]/g, "").slice(0, 10);
+  }
+  function licDisplay(raw) {
+    if (!raw) return "";
+    if (raw.length <= 4) return raw;
+    return raw.slice(0, 4) + " " + raw.slice(4);
+  }
+
+  return <div className="fc">
+    <div className="fsec">Водители</div>
+    <div className="fgrid g1" style={{ marginBottom: 18 }}>
+      <F label="Вписанные водители *">
+        <select className="fs" value={data.driversCount} onChange={e => set("driversCount", e.target.value)}>
+          <option value="1">1 водитель</option>
+          <option value="2">2 водителя</option>
+          <option value="3">3 и более</option>
+          <option value="unlimited">Без ограничений</option>
+        </select>
+      </F>
+    </div>
+
+    {data.driversCount !== "unlimited" && <>
+      <div className="fsec">Водитель 1</div>
+
+      {/* Checkbox: same as owner */}
+      <label className="check-row" style={{ display: "flex" }}>
+        <input type="checkbox" checked={data.d1sameAsOwner}
+          onChange={e => {
+            set("d1sameAsOwner", e.target.checked);
+            if (e.target.checked) {
+              set("d1name", data.ownerName);
+              set("d1birth", data.ownerBirth);
+            }
+          }} />
+        <span>Водитель 1 — это собственник ({data.ownerName || "ФИО со шага 2"})</span>
+      </label>
+
+      <div className="fgrid" style={{ marginBottom: 18 }}>
+        <F2 label="ФИО *">
+          <input className="fi" placeholder="Иванов Иван Иванович"
+            value={data.d1sameAsOwner ? data.ownerName : data.d1name}
+            onChange={e => { if (!data.d1sameAsOwner) set("d1name", e.target.value); }}
+            readOnly={data.d1sameAsOwner}
+            style={data.d1sameAsOwner ? { opacity: 0.6 } : {}} />
+        </F2>
+        <F label="Дата рождения">
+          <input type="date" className="fi"
+            value={data.d1sameAsOwner ? data.ownerBirth : data.d1birth}
+            max="2006-12-31"
+            onChange={e => { if (!data.d1sameAsOwner) set("d1birth", e.target.value); }}
+            readOnly={data.d1sameAsOwner}
+            style={data.d1sameAsOwner ? { opacity: 0.6 } : {}} />
+        </F>
+        <F label="Дата выдачи прав">
+          <input type="date" className="fi" value={data.d1licDate}
+            onChange={e => set("d1licDate", e.target.value)} />
+        </F>
+        <F label="Серия и № ВУ" hint="Пример: 77АА 000000">
+          <SmartInput
+            transform={licTransform}
+            maxLen={10}
+            placeholder="77АА000000"
+            defaultValue={data.d1lic}
+            onValueChange={v => set("d1lic", v)}
+            style={{ fontFamily: "monospace", letterSpacing: "2px" }}
+          />
+        </F>
+      </div>
+    </>}
+
+    {(data.driversCount === "2" || data.driversCount === "3") && <>
+      <div className="fsec">Водитель 2</div>
+      <div className="fgrid" style={{ marginBottom: 18 }}>
+        <F2 label="ФИО">
+          <input className="fi" placeholder="Петров Пётр Петрович"
+            value={data.d2name} onChange={e => set("d2name", e.target.value)} />
+        </F2>
+        <F label="Дата рождения">
+          <input type="date" className="fi" value={data.d2birth}
+            max="2006-12-31" onChange={e => set("d2birth", e.target.value)} />
+        </F>
+        <F label="Дата выдачи прав">
+          <input type="date" className="fi" value={data.d2licDate}
+            onChange={e => set("d2licDate", e.target.value)} />
+        </F>
+        <F label="Серия и № ВУ" hint="Пример: 99ВВ 000000">
+          <SmartInput
+            transform={licTransform}
+            maxLen={10}
+            placeholder="99ВВ000000"
+            defaultValue={data.d2lic}
+            onValueChange={v => set("d2lic", v)}
+            style={{ fontFamily: "monospace", letterSpacing: "2px" }}
+          />
+        </F>
+      </div>
+    </>}
+
+    {data.driversCount === "unlimited" && (
+      <div className="warn">⚠️ Полис «без ограничений» — данные водителей не нужны. Цена будет выше на 30–50%.</div>
+    )}
+
+    {data.driversCount === "3" && (
+      <div className="info-box" style={{ marginTop: 12 }}>ℹ️ Данные 3-го водителя и далее агент уточнит при оформлении.</div>
+    )}
+
+    <div className="fnav">
+      <button className="btn-b" onClick={onBack}>←</button>
+      <button className="btn-n" onClick={onNext}>Далее: Полис →</button>
+    </div>
+  </div>;
+}
+
+// ─── STEP 4: POLICY ───────────────────────────────────────────────────────────
+function StepPolicy({ data, set, onNext, onBack }) {
+  const [loading, setLoading] = useState(false);
+  async function submit() { setLoading(true); await onNext(); setLoading(false); }
+
+  return <div className="fc">
+    <div className="fsec">Текущий полис</div>
+    <div className="fgrid">
+      <F label="Предыдущий страховщик">
+        <select className="fs" value={data.prevInsurer} onChange={e => set("prevInsurer", e.target.value)}>
+          <option value="">— Выберите —</option>
+          {INSURERS.map(i => <option key={i}>{i}</option>)}
+        </select>
+      </F>
+      <F label="Дата окончания полиса">
+        <input type="date" className="fi" value={data.prevPolicyEnd}
+          onChange={e => set("prevPolicyEnd", e.target.value)} />
+      </F>
+      <F label="Номер полиса" hint="Серия и номер: МММ 5005005005">
+        <input className="fi" placeholder="МММ 5005005005"
+          value={data.prevPolicy}
+          onChange={e => set("prevPolicy", e.target.value.toUpperCase())}
+          style={{ fontFamily: "monospace" }} />
+      </F>
+      <F label="КБМ (если знаете)" hint="Скидка за безаварийность">
+        <select className="fs" value={data.kbm} onChange={e => set("kbm", e.target.value)}>
+          {KBM_LIST.map(k => <option key={k}>{k}</option>)}
+        </select>
+      </F>
+      <F label="Желаемая дата начала нового полиса">
+        <input type="date" className="fi" value={data.startDate}
+          min={new Date().toISOString().split("T")[0]}
+          onChange={e => set("startDate", e.target.value)} />
+      </F>
+      <F2 label="Комментарий">
+        <input className="fi" placeholder="Пожелания, вопросы…"
+          value={data.comment} onChange={e => set("comment", e.target.value)} />
+      </F2>
+    </div>
+    <div className="consent">
+      ✅ Нажимая «Отправить», вы соглашаетесь на обработку персональных данных согласно ФЗ-152
+    </div>
+    <div className="fnav">
+      <button className="btn-b" onClick={onBack}>←</button>
+      <button className="btn-n" onClick={submit} disabled={loading}>
+        {loading ? "Отправляем…" : "✔ Отправить заявку"}
+      </button>
+    </div>
+  </div>;
+}
+
+// ─── LOGIN ────────────────────────────────────────────────────────────────────
+function Login({ onAuth }) {
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState(false);
+  function tryLogin() {
+    if (pw === ADMIN_PASSWORD) onAuth();
+    else { setErr(true); setTimeout(() => setErr(false), 2000); }
+  }
+  return (<><style>{css}</style>
+    <div className="lw">
+      <div className="lc">
+        <div style={{ fontSize: 38, marginBottom: 14 }}>📋</div>
+        <h2>Мои заявки</h2>
+        <p>Здесь появляются заявки от клиентов.<br />Введите пароль:</p>
+        <input type="password" className="fi" placeholder="Пароль" value={pw}
+          onChange={e => setPw(e.target.value)}
+          onKeyDown={e => e.key === "Enter" && tryLogin()}
+          style={{ marginBottom: 10 }} />
+        <button className="btn-n" onClick={tryLogin} style={{ width: "100%" }}>Войти</button>
+        {err && <div className="lerr">Неверный пароль</div>}
+        <div style={{ fontSize: 11, color: "#1e3a5f", marginTop: 14 }}>По умолчанию: <b style={{ color: "#334155" }}>osago2025</b></div>
+      </div>
+    </div>
+  </>);
+}
+
+// ─── ADMIN ────────────────────────────────────────────────────────────────────
+function Admin({ leads, loading, filter, setFilter, selectedLead, setSelectedLead, onStatus, onDelete, onBack, agentLink, onSaveLink }) {
+  const filtered = filter === "all" ? leads : leads.filter(l => l.status === filter);
+  const c = {
+    all: leads.length,
+    new: leads.filter(l => l.status === "new").length,
+    processing: leads.filter(l => l.status === "processing").length,
+    done: leads.filter(l => l.status === "done").length,
+  };
+  const [linkInput, setLinkInput] = useState(agentLink);
+  const [linkSaved, setLinkSaved] = useState(false);
+
+  function handleSave() {
+    onSaveLink(linkInput);
+    setLinkSaved(true);
+    setTimeout(() => setLinkSaved(false), 2000);
+  }
+
+  function getContact(lead) {
+    if (lead.contactMethod === "telegram") return `TG: ${lead.messenger || "—"}`;
+    if (lead.contactMethod === "email") return lead.email || "—";
+    if (lead.contactMethod === "whatsapp") return `WA: ${lead.phone || "—"}`;
+    return lead.phone || "—";
+  }
+
+  return (<><style>{css}</style>
+    <div className="adm">
+      <div className="atop">
+        <div className="atitle">🛡️ Мои заявки — ОСАГО</div>
+        <button className="btn-ghost" onClick={onBack}>← На сайт</button>
+      </div>
+      <div className="ab2">
+
+        {/* Agent link settings */}
+        <div className="settings-box">
+          <h4>🔗 Ваша агентская ссылка на Сравни.ру</h4>
+          <p style={{ fontSize: 12, color: "#64748b", marginBottom: 12 }}>
+            Войдите в ЛК агента на сравни.ру → скопируйте ссылку на калькулятор ОСАГО → вставьте сюда. Тогда кнопка «Открыть Сравни.ру» будет вести прямо в ваш агентский кабинет.
+          </p>
+          <div className="link-row">
+            <input className="fi" value={linkInput} onChange={e => setLinkInput(e.target.value)}
+              placeholder="https://agent.sravni.ru/osago/..." />
+            <button className="btn-save" onClick={handleSave}>
+              {linkSaved ? "✓ Сохранено" : "Сохранить"}
+            </button>
+          </div>
+        </div>
+
+        {/* How to use hint */}
+        <div className="info-box" style={{ marginBottom: 20 }}>
+          💡 <b>Как работать:</b> Нажмите на имя клиента → откроется карточка с данными → нажмите «Открыть Сравни.ру» → введите данные в калькулятор → оформите полис.
+        </div>
+
+        <div className="strow">
+          <div className="stc"><div className="stl">Всего</div><div className="stv">{c.all}</div></div>
+          <div className="stc"><div className="stl">Новые</div><div className="stv bl">{c.new}</div></div>
+          <div className="stc"><div className="stl">В работе</div><div className="stv am">{c.processing}</div></div>
+          <div className="stc"><div className="stl">Оформлено</div><div className="stv gr">{c.done}</div></div>
+          <div className="stc"><div className="stl">Конверсия</div><div className="stv" style={{ fontSize: 20 }}>{c.all ? Math.round(c.done / c.all * 100) : 0}%</div></div>
+        </div>
+
+        <div className="twrap">
+          <div className="thead3">
+            <h3>Заявки</h3>
+            <div className="frow">
+              {["all", "new", "processing", "done"].map(f => (
+                <button key={f} className={`fb${filter === f ? " on" : ""}`} onClick={() => setFilter(f)}>
+                  {f === "all" ? "Все" : f === "new" ? "Новые" : f === "processing" ? "В работе" : "Оформлено"} ({c[f]})
+                </button>
+              ))}
+            </div>
+          </div>
+          {loading
+            ? <div className="emp"><div>⏳</div>Загрузка…</div>
+            : filtered.length === 0
+              ? <div className="emp"><div>📭</div>Заявок пока нет</div>
+              : <div style={{ overflowX: "auto" }}>
+                <table>
+                  <thead><tr>
+                    <th>Клиент</th><th>Контакт</th><th>Автомобиль</th>
+                    <th>ГРЗ</th><th>Получена</th><th>Статус</th><th>Действия</th>
+                  </tr></thead>
+                  <tbody>
+                    {filtered.map(lead => (
+                      <tr key={lead.id}>
+                        <td>
+                          <span style={{ cursor: "pointer", color: "#93c5fd", fontWeight: 600 }}
+                            onClick={() => setSelectedLead(lead)}>
+                            {lead.ownerName || "—"}
+                          </span>
+                        </td>
+                        <td style={{ fontSize: 12 }}>{getContact(lead)}</td>
+                        <td>{[lead.make, lead.model, lead.year].filter(Boolean).join(" ") || "—"}</td>
+                        <td style={{ fontFamily: "monospace" }}>{lead.plate || "—"}</td>
+                        <td style={{ fontSize: 11, color: "#334155" }}>{formatDate(lead.createdAt)}</td>
+                        <td>
+                          <span className={`sbg ${lead.status === "new" ? "sn" : lead.status === "processing" ? "sp" : "sd2"}`}>
+                            {lead.status === "new" ? "Новая" : lead.status === "processing" ? "В работе" : "Готово"}
+                          </span>
+                        </td>
+                        <td>
+                          <div className="actb">
+                            {lead.status === "new" && <button className="ab abp" onClick={() => onStatus(lead.id, "processing")}>В работу</button>}
+                            {lead.status === "processing" && <button className="ab abd" onClick={() => onStatus(lead.id, "done")}>✓ Готово</button>}
+                            <button className="ab abs" onClick={() => window.open(agentLink, "_blank")}>Сравни.ру ↗</button>
+                            <button className="ab abx" onClick={() => onDelete(lead.id)}>✕</button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+          }
+        </div>
+      </div>
+    </div>
+
+    {selectedLead && (
+      <div className="mov" onClick={() => setSelectedLead(null)}>
+        <div className="mbox" onClick={e => e.stopPropagation()}>
+          <h3>
+            {selectedLead.ownerName} · #{String(selectedLead.id).slice(-4)}
+            <button className="mc" onClick={() => setSelectedLead(null)}>×</button>
+          </h3>
+          <div className="dg">
+            {[
+              ["Дата рождения", selectedLead.ownerBirth],
+              ["Контакт", selectedLead.contactMethod === "telegram" ? `Telegram: ${selectedLead.messenger}` : selectedLead.contactMethod === "email" ? `Email: ${selectedLead.email}` : selectedLead.contactMethod === "whatsapp" ? `WhatsApp: ${selectedLead.phone}` : `Телефон: ${selectedLead.phone}`],
+              ["Email", selectedLead.email],
+              ["Марка / Модель", [selectedLead.make, selectedLead.model].filter(Boolean).join(" ")],
+              ["Год", selectedLead.year],
+              ["Мощность", selectedLead.power ? selectedLead.power + " л.с." : ""],
+              ["ГРЗ", selectedLead.plate],
+              ["VIN", selectedLead.vin],
+              ["Категория", selectedLead.category],
+              ["Водителей", selectedLead.driversCount === "unlimited" ? "Без ограничений" : selectedLead.driversCount],
+              ["Вод.1 ФИО", selectedLead.d1sameAsOwner ? selectedLead.ownerName + " (собственник)" : selectedLead.d1name],
+              ["Вод.1 ВУ", selectedLead.d1lic],
+              ["Вод.2 ФИО", selectedLead.d2name],
+              ["Вод.2 ВУ", selectedLead.d2lic],
+              ["Предыдущий страховщик", selectedLead.prevInsurer],
+              ["Полис №", selectedLead.prevPolicy],
+              ["Конец полиса", selectedLead.prevPolicyEnd],
+              ["КБМ", selectedLead.kbm],
+              ["Начало нового", selectedLead.startDate],
+            ].filter(([, v]) => v).map(([l, v]) => (
+              <div key={l}>
+                <div className="dl">{l}</div>
+                <div className="dv" style={["ГРЗ", "VIN", "Вод.1 ВУ", "Вод.2 ВУ", "Полис №"].includes(l) ? { fontFamily: "monospace", letterSpacing: 1 } : {}}>{v}</div>
+              </div>
+            ))}
+            {selectedLead.comment && (
+              <div style={{ gridColumn: "span 2" }}>
+                <div className="dl">Комментарий</div>
+                <div className="dv">{selectedLead.comment}</div>
+              </div>
+            )}
+          </div>
+          <div style={{ marginTop: 20 }}>
+            <button className="btn-n" onClick={() => window.open(agentLink, "_blank")}>
+              Открыть Сравни.ру и оформить ↗
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+  </>);
+}
+
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(React.createElement(App));
+  </script>
+</body>
+</html>
